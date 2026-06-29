@@ -1,0 +1,25 @@
+{
+  "name": "signer",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "nodemon --env-file=.env  server.mjs",
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "rm -rf dist/ && esbuild server.mjs --bundle --platform=node --target=node22.0 --format=esm --outdir=dist",
+    "prod": "node  --env-file=.env dist/server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "^2.0.5",
+    "hono": "^4.12.26",
+    "jsonwebtoken": "^9.0.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "nodemon": "^3.1.14"
+  }
+}
