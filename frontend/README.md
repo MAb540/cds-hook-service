@@ -1,4 +1,4 @@
-<h1 align="center">Medplum Hello World</h1>
+<h1 align="center">Medplum Hello World, template is used and modified for this patient portal front-end.</h1>
 <p align="center">A starter application for using the Medplum platform.</p>
 <p align="center">
 <a href="https://github.com/medplum/medplum-hello-world/blob/main/LICENSE.txt">
