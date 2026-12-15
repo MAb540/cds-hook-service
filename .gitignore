@@ -26,6 +26,11 @@ package-lock.json
 
 # .envs
 .env
+.dev-secret
+
+# Local key store for backend OAuth private_key_jwt auth.
+# Auto-generated on first run; never commit private keys.
+backend/.keys/
 
 */*.pem
 

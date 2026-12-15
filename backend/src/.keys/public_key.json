@@ -1,0 +1,9 @@
+{
+  "kty": "EC",
+  "crv": "P-256",
+  "use": "sig",
+  "alg": "ES256",
+  "kid": "4936c4f5-f53e-4989-b58d-9181763b8474",
+  "x": "QKBB0Sn0QTblSKk_lFN0TI_mU6t8CMHZSJgB7sHZOJw",
+  "y": "g2gG3sWjbOe87MgKaPj6yBEVHYg_7-Rr1fIj_sBa9F8"
+}
