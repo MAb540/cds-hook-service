@@ -1,138 +1,171 @@
-# Patient Portal — Backend
+# Epic CDS Hooks Service — Backend
 
-A small Node.js / [Hono](https://hono.dev) backend that authenticates patients against an
-**OpenEMR** OAuth2 identity provider and proxies authenticated **FHIR** requests to the
-OpenEMR FHIR API. It is the thin backend for a React patient portal (the frontend runs
-on `http://localhost:3000`).
+A Node.js / [Hono](https://hono.dev) service that implements the
+[CDS Hooks 1.1](https://cds-hooks.org/specification/1.1/) specification for Epic.
+
+Epic calls this service when the `patient-view` or `order-select` hook fires. The
+service looks up the patient's medications (prefetch first, then system-context
+FHIR), cross-references them against [openFDA](https://open.fda.gov) drug labels,
+and returns decision-support cards.
 
 ## What it does
 
-1. **OAuth2 sign-in** — Redirects the patient to OpenEMR's authorization endpoint with the
-   FHIR scopes required by the portal, handles the callback, exchanges the authorization
-   code for tokens, and stores the tokens in HTTP-only cookies.
-2. **Session check** — Introspects the stored `access_token` against OpenEMR so the
-   frontend can tell whether the patient is still signed in.
-3. **FHIR proxy** — A catch-all proxy that forwards any `/apis/fhir/*` request to
-   OpenEMR's FHIR API in the patient's authenticated context (Bearer token attached from
-   the cookie).
+### Hooks
+
+| Hook           | When Epic calls                     | Cards returned                                                        |
+| -------------- | ----------------------------------- | --------------------------------------------------------------------- |
+| `patient-view` | Clinician opens a patient's chart   | Boxed warning, FDA recall, contraindication, duplicate therapy        |
+| `order-select` | Clinician selects a draft order     | Drug–drug interaction, allergy alert                                  |
+
+### Card types
+
+- **FDA Boxed Warning** (`critical`) — the drug's label carries a `boxed_warning`.
+- **FDA Recall** (`critical` / `warning`) — the drug has an active Class I/II recall.
+- **Contraindication** (`critical`) — the FDA label contraindicates a condition the patient has.
+- **Duplicate therapy** (`warning`) — two or more active drugs share a pharmacological class.
+- **Drug–drug interaction** (`warning`) — the draft order's label mentions an active medication.
+- **Allergy alert** (`critical`) — the draft order matches a recorded allergen.
 
 ## Project structure
 
 ```
 backend/
-├── server.mjs          # App entry: Hono app, middleware, route mounting, HTTP server
-├── auth.router.mjs     # OAuth2 routes: /signin, /signin/callback, /apis/check-auth
-├── fhir.router.mjs     # FHIR catch-all proxy: /apis/fhir/*
-├── constants.mjs       # OpenEMR endpoints, redirect URIs, client credentials
-├── .env.example        # Template for required environment variables
+├── src/
+│   ├── server.ts                  # Hono app, CORS, JWKS route
+│   ├── providers.ts               # Epic FHIR/OAuth endpoints + system scopes
+│   ├── oauth-client.ts            # client_credentials + private_key_jwt
+│   ├── keystore.ts                # auto-generated ECDSA P-256 keypair + JWKS
+│   ├── fhir-system.ts             # system-context FHIR query helper
+│   ├── logger.ts                  # pino logger
+│   ├── http-logger.ts             # per-request logging middleware
+│   ├── constants.ts               # shared constants
+│   ├── controllers/
+│   │   └── cds.controller.ts      # CDS Hooks routes
+│   ├── services/
+│   │   └── cds.service.ts         # hook handlers (patient-view, order-select)
+│   ├── cds/
+│   │   ├── prefetch.mjs           # discovery catalog + prefetch templates
+│   │   ├── cards.mjs              # card builders
+│   │   ├── contraindications.mjs  # drug → condition keyword table
+│   │   ├── drug-classes.mjs       # drug → pharmacological class table
+│   │   └── utils.mjs              # FHIR/openFDA extraction + name normalization
+│   └── external/
+│       └── fda.mjs                # openFDA client (labels, events, recalls)
+├── tests/
+│   └── test-cds-handler.mjs       # local smoke test
+├── .env.example
 └── package.json
 ```
 
-### How the pieces connect
+## How it works
 
-```
-Browser (frontend :3000)
-        │
-        │  /signin ─────────────────►  auth.router → OpenEMR /oauth2/default/authorize
-        │  /signin/callback ◄──────  auth.router → OpenEMR /oauth2/default/token
-        │  /apis/check-auth ──────►  auth.router → OpenEMR /oauth2/default/introspect
-        │  /apis/fhir/* ──────────►  fhir.router → OpenEMR /apis/default/fhir/*
-        │
-        ▼
-      Hono (server.mjs) ─── CORS for the frontend, JSON/plain-text responses
-```
+### 1. Authentication (Backend OAuth 2.0)
+
+The service uses Epic's **Backend OAuth 2.0** flow with `client_credentials` +
+`private_key_jwt`:
+
+1. On first run, `keystore.ts` generates an **ECDSA P-256** keypair and saves it to
+   `.keys/` next to the running module (`src/.keys/` in dev, `dist/.keys/` for the
+   bundle).
+2. The public key is exposed as a JWK Set at `/.well-known/jwks.json`.
+3. To get a token, `oauth-client.ts` signs a client-assertion JWT
+   (`iss`/`sub` = client id, `aud` = token URL, `exp` = +5 min) and posts it to
+   Epic's token endpoint.
+4. The access token is cached in memory until ~60s before expiry.
+
+Register `PUBLIC_URL/.well-known/jwks.json` as the **JKU** on the Epic Backend
+OAuth app.
+
+### 2. Hook handling
+
+For each hook, the service prefers the data Epic sends in `prefetch` and falls back
+to system-context FHIR queries (`fhir-system.ts`) when prefetch is absent.
+
+### 3. External data
+
+Drug-safety data comes from openFDA:
+
+- `drug/label.json` — boxed warnings, contraindications, interactions
+- `drug/enforcement.json` — recalls
+
+openFDA is free for low volume; set `FDA_API_KEY` for higher volume.
 
 ## Prerequisites
 
-- **Node.js 18+** (tested on v24). ESM-only project (`"type": "module"`).
-- A running **OpenEMR** instance reachable at the URL configured in `constants.mjs`
-  (defaults to `http://localhost:8300`) with an OAuth2 client registered.
-- The OAuth2 client must have `http://localhost:4000/signin/callback` registered as a
-  redirect URI and `client_secret_post` selected as the authentication method.
+- **Node.js 18+** (tested on v24). ESM project (`"type": "module"`).
+- An **Epic** environment with:
+  - A **Backend OAuth 2.0 app** (provides `EPIC_SYSTEM_CLIENT_ID`).
+  - Its **JKU** set to `PUBLIC_URL/.well-known/jwks.json`.
+  - The system scopes listed in `providers.ts` granted.
 
 ## Setup
 
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Create your local env file from the template
 cp .env.example .env
-
-# 3. Fill in the values
-#    PORT          — backend HTTP port (default 4000)
-#    CLIENT_ID     — OpenEMR OAuth2 client id
-#    CLIENT_SECRET — OpenEMR OAuth2 client secret
 ```
 
-> The frontend URL is currently hard-coded in `constants.mjs` (`FRONTEND_URL`) and the
-> backend redirect URI in the same file (`BACKEND_REDIRECT_URI`). Update both if you
-> point at a different environment.
+Fill in `.env`:
 
-## Run locally (development)
+| Variable                  | Required | Description                                                            |
+| ------------------------- | -------- | ---------------------------------------------------------------------- |
+| `PORT`                    | no       | HTTP port (default `4000`)                                             |
+| `PUBLIC_URL`              | yes      | Public URL of this service (used for the JKU and card attribution)     |
+| `EPIC_ISS`                | yes      | Epic FHIR base URL, e.g. `https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4` |
+| `EPIC_SYSTEM_CLIENT_ID`   | yes      | Backend OAuth client id                                                |
+| `FDA_API_KEY`             | no       | openFDA API key (recommended for production volumes)                   |
+| `PRIVATE_KEY_JWT_BYPASS`  | no       | Dev-only: skip the real token request and return a stub token          |
+| `NODE_ENV`                | no       | Set to `production` for JSON logs                                      |
+
+## Run locally
 
 ```bash
 npm run dev
 ```
 
-This runs `nodemon` with `--env-file=.env`, so it auto-reloads on file changes and
-loads environment variables from `.env` automatically. The server listens on
+Runs `tsx --watch` with `.env` loaded; auto-reloads on change. Listens on
 `http://localhost:4000`.
 
-### Quick smoke test
+### Smoke test
 
 ```bash
-# Kick off the OAuth flow (should 302 to OpenEMR)
-curl -i http://localhost:4000/signin
+# Service discovery
+curl -i http://localhost:4000/cds-services
 
-# After completing login in a browser, check the session
-curl -i --cookie "access_token=..." http://localhost:4000/apis/check-auth
-
-# Proxy a FHIR request
-curl -i --cookie "access_token=..." http://localhost:4000/apis/fhir/Patient
+# JWK Set (register this URL as the JKU on Epic)
+curl -i http://localhost:4000/.well-known/jwks.json
 ```
 
-## Build for production
+## Build & run in production
 
 ```bash
-npm run build
+npm run build   # typecheck (tsc --noEmit) + esbuild bundle
+npm run prod    # node --env-file=.env dist/server.js
 ```
 
-This runs `esbuild`, which bundles `server.mjs` and all of its imports
-(`auth.router.mjs`, `fhir.router.mjs`, `constants.mjs`) into a single self-contained
-ESM file:
-
-```
-dist/server.js   # ~110 KB, no external module imports for your code
-```
-
-Then run the bundle:
-
-```bash
-# .env is NOT auto-loaded by plain `node` — pass env vars another way:
-node --env-file=.env dist/server.js
-# or, in production, inject env vars via your process manager / container / platform.
-```
-
-The server listens on `process.env.PORT` (default `4000`).
+`npm run build` produces a single `dist/server.js` bundle.
 
 ## Routes
 
-| Method | Path                  | Handler          | Purpose                                          |
-| ------ | --------------------- | ---------------- | ------------------------------------------------ |
-| GET    | `/signin`             | `singIn`         | Start the OAuth2 flow                            |
-| GET    | `/signin/callback`    | `signInCallback` | OAuth2 redirect URI; exchanges code for tokens   |
-| GET    | `/apis/check-auth`    | `checkAuth`      | Introspect the current `access_token` cookie     |
-| ALL    | `/apis/fhir/*`        | `fhirProxy`      | Catch-all FHIR proxy to OpenEMR                  |
+| Method | Path                          | Purpose                                        |
+| ------ | ----------------------------- | ---------------------------------------------- |
+| GET    | `/.well-known/jwks.json`      | Public JWK Set (Epic's JKU)                    |
+| GET    | `/cds-services`               | CDS Hooks service discovery                    |
+| POST   | `/cds-services/:id`           | Hook handler (`patient-view`, `order-select`)  |
+| POST   | `/cds-services/:id/feedback`  | Feedback endpoint (logged)                     |
 
 ## Notes & caveats
 
-- **CORS** is configured only for `/apis/*` and allows the frontend origin
-  (`FRONTEND_URL`) with `credentials: true` so cookies flow back and forth.
-- **Cookies** are `HttpOnly`, `SameSite=Lax`, and `secure: false` for local dev over
-  HTTP. Flip `secure` to `true` (and serve over HTTPS) before any non-local deployment.
-- **`singer.mjs`** is a standalone JWT-signing helper that uses `priv-key.pem`. It is
-  not mounted as a route — invoke it directly with `node singer.mjs` when you need to
-  produce signed tokens.
-- The `singIn` export name in `auth.router.mjs` is a known typo kept for consistency
-  with the import in `server.mjs`.
+- **This is a reference implementation**, not a production-hardened CDS service.
+  The drug-safety logic uses substring matching and small curated tables; it is
+  deliberately conservative and is not validated for clinical use.
+- **CORS** currently allows all origins (`origin: "*"`).
+- **Incoming hook requests are not authenticated** — the EHR's `Authorization`
+  bearer token is not validated. Add JWT verification before real deployment.
+- **Keys are auto-generated**; persist the `.keys/` directory so the JKU stays
+  stable across restarts/redeploys. A rebuilt `dist/` bundle generates a new key
+  unless the existing keys are preserved.
+- **Token cache is in-memory only**; use a shared cache (e.g. Redis) if running
+  multiple instances.
+- `PRIVATE_KEY_JWT_BYPASS=true` returns a stub system token for local development
+  and must not be enabled in production.
