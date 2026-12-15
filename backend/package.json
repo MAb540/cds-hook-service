@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node --env-file=.env --import=tsx --watch ./src/server.ts",
     "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "rm -rf dist/ && esbuild src/server.ts --bundle --platform=node --target=node22.0 --format=esm --outdir=dist",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && rm -rf dist/ && esbuild src/server.ts --bundle --platform=node --target=node22.0 --format=esm --outdir=dist",
     "prod": "node  --env-file=.env dist/server.js"
   },
   "keywords": [],

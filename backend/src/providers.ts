@@ -1,15 +1,12 @@
 /**
  * Provider configuration for the SMART-on-FHIR OAuth + FHIR target.
  *
- * The portal supports two FHIR providers out of the box:
- *   - `epic`    — Epic FHIR R4 (production target for the clinician portal)
- *   - `openemr` — OpenEMR (used for local dev / learning)
- *
- * Selection is driven by the `FHIR_PROVIDER` env var (default: `epic`).
+ * The service targets Epic FHIR R4 (production target for the clinician
+ * portal).
  *
  * ## Two-client model
  *
- * Epic (and OpenEMR in production) require TWO registered OAuth clients:
+ * Epic requires TWO registered OAuth clients:
  *  1. **Backend CDS service client** (client_credentials)
  *      - Used by the CDS Hooks service to query FHIR in the background,
  *        before the clinician engages with a card
@@ -69,15 +66,4 @@ const buildEpic = () => {
   });
 };
 
-const buildProvider = (name: string) => {
-  switch (name) {
-    case "epic":
-      return buildEpic();
-    default:
-      throw new Error(
-        `Unknown FHIR_PROVIDER: ${name}. Expected "epic" or "openemr".`,
-      );
-  }
-};
-
-export const PROVIDER = buildProvider(process.env.FHIR_PROVIDER || "epic");
+export const PROVIDER = buildEpic();
