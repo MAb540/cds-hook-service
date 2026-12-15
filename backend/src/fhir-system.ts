@@ -60,7 +60,7 @@ export const systemFhirQuery = async (queryConfigs: FhirQueryOptions): Promise<o
     headers: extraHeaders = {},
   } = queryConfigs;
 
-  // const token = await getSystemAccessToken();
+  const token = await getSystemAccessToken();
   const url = `${PROVIDER.fhirBaseUrl}/${path}${search ? `?${search.replace(/^\?/, "")}` : ""}`;
 
   const startedAt = Date.now();
@@ -84,7 +84,7 @@ export const systemFhirQuery = async (queryConfigs: FhirQueryOptions): Promise<o
   );
 
   const headers: HeadersInit = {
-    // Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${token}`,
     Accept: "application/fhir+json",
     ...extraHeaders,
   };
